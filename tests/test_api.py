@@ -502,3 +502,23 @@ def test_anios_lectivos_cierre_definitivo(client, tmp_path):
 
 
 XLSX_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def test_agregar_varios_usuarios_por_rol(client):
+    admin = login(client, "admin.dev@uets.edu.ec")
+    dece = login(client, "dece.dev@uets.edu.ec")
+    texto = "psico.uno@uets.edu.ec\n PSICO.DOS@uets.edu.ec, psico.uno@uets.edu.ec; otro@gmail.com no-es-correo dece.dev@uets.edu.ec"
+    assert client.post("/api/users/bulk", headers=dece, json={"texto": texto, "rol": "DECE"}).status_code == 403
+    r = client.post("/api/users/bulk", headers=admin, json={"texto": texto, "rol": "DECE"})
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["creados"] == ["psico.uno@uets.edu.ec", "psico.dos@uets.edu.ec"]
+    assert res["existentes"] == [{"email": "dece.dev@uets.edu.ec", "rol": "DECE"}]
+    assert res["invalidos"] == ["otro@gmail.com", "no-es-correo"]
+    # un segundo administrador también puede administrar usuarios
+    r = client.post("/api/users/bulk", headers=admin, json={"texto": "admin.dos@uets.edu.ec", "rol": "ADMIN"})
+    assert r.json()["creados"] == ["admin.dos@uets.edu.ec"]
+    usuarios = {u["email"]: u for u in client.get("/api/users", headers=admin).json()}
+    assert usuarios["psico.dos@uets.edu.ec"]["rol"] == "DECE" and usuarios["psico.dos@uets.edu.ec"]["activo"]
+    assert usuarios["admin.dos@uets.edu.ec"]["rol"] == "ADMIN"
+    assert client.post("/api/users/bulk", headers=admin, json={"texto": "  ", "rol": "DECE"}).status_code == 400

@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -14,6 +15,7 @@ from app.core.security import CurrentUser, require_roles
 
 router = APIRouter(prefix="/api/users", tags=["usuarios"])
 Admin = Annotated[CurrentUser, Depends(require_roles(Role.ADMIN))]
+EMAIL_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}")
 
 
 class UserIn(BaseModel):
@@ -52,6 +54,38 @@ async def create_user(body: UserIn, admin: Admin):
         raise HTTPException(409, "El correo ya existe en la lista")
     await audit(admin.email, "crear_usuario", "allowed_users", res.inserted_id, {"email": body.email, "rol": body.rol})
     return jsonable({**doc, "_id": res.inserted_id})
+
+
+class BulkIn(BaseModel):
+    texto: str  # correos separados por saltos de línea, espacios, comas o punto y coma
+    rol: Role
+
+
+@router.post("/bulk")
+async def create_users_bulk(body: BulkIn, admin: Admin):
+    """Agrega varios correos con el mismo rol. Los que ya existen no se tocan (se informan con su rol actual)."""
+    dom = get_settings().allowed_domain
+    correos = list(dict.fromkeys(c.strip().lower() for c in re.split(r"[\s,;]+", body.texto) if c.strip()))
+    if not correos:
+        raise HTTPException(400, "Escriba al menos un correo")
+    if len(correos) > 200:
+        raise HTTPException(400, "Máximo 200 correos por vez")
+    creados, existentes, invalidos = [], [], []
+    for email in correos:
+        if not EMAIL_RE.fullmatch(email) or not email.endswith("@" + dom):
+            invalidos.append(email)
+            continue
+        doc = {"email": email, "nombre": "", "rol": body.rol.value, "activo": True,
+               "creadoEn": datetime.now(UTC), "creadoPor": admin.email, "fake": False}
+        try:
+            res = await db().allowed_users.insert_one(doc)
+        except DuplicateKeyError:
+            actual = await db().allowed_users.find_one({"email": email}, {"rol": 1})
+            existentes.append({"email": email, "rol": (actual or {}).get("rol")})
+            continue
+        creados.append(email)
+        await audit(admin.email, "crear_usuario", "allowed_users", res.inserted_id, {"email": email, "rol": body.rol, "via": "varios"})
+    return {"creados": creados, "existentes": existentes, "invalidos": invalidos}
 
 
 @router.patch("/{user_id}")
