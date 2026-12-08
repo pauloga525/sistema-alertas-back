@@ -68,4 +68,5 @@ for r in (auth.router, users.router, school_years.router, uploads.router, alerts
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "env": settings.app_env, "db": settings.db_name}
+    """Único endpoint público en producción (además del login): solo indica que el servidor está en línea."""
+    return {"ok": True}

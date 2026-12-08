@@ -43,14 +43,25 @@ async def _login(email: str, via: str, nombre_google: str = "") -> dict:
     }
 
 
-@router.get("/config")
-async def auth_config():
+async def _config() -> dict:
     s = get_settings()
     cfg = {"env": s.app_env, "googleClientId": s.google_client_id, "dominio": s.allowed_domain, "anioLectivo": (await vigente())["codigo"], "baseDatos": s.db_name}
     if s.is_dev:
         users = await db().allowed_users.find({"activo": True, "fake": True}, {"_id": 0, "email": 1, "nombre": 1, "rol": 1}).to_list(None)
         cfg["devUsers"] = users
     return cfg
+
+
+if get_settings().is_dev:
+    # DEV: público, la pantalla de login lo necesita para listar los usuarios fake.
+    @router.get("/config")
+    async def auth_config():
+        return await _config()
+else:
+    # PROD: solo con sesión iniciada. El login toma el ID de Google de env.js del frontend.
+    @router.get("/config")
+    async def auth_config_prod(_: AnyUser):
+        return await _config()
 
 
 @router.post("/google")
