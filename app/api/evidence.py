@@ -79,6 +79,10 @@ async def decide(low_id: str, body: DecisionIn, user: Operator):
     if not li:
         raise HTTPException(404, "Insumo no encontrado")
     await exigir_abierto(li["anioLectivo"])
+    anterior = li.get("decision")
+    comentario = body.comentario.strip()
+    if anterior and len(comentario) < 5:
+        raise HTTPException(400, "Para corregir una decisión ya tomada indique el motivo (mínimo 5 caracteres)")
     sets: dict = {}
     if body.texto:
         sets["evidencia"] = anonymize(body.texto)
@@ -89,14 +93,18 @@ async def decide(low_id: str, body: DecisionIn, user: Operator):
     coincide = None if not pred else pred["valido"] == body.valido
     sets.update(
         {
-            "decision": {"valido": body.valido, "por": user.email, "en": datetime.now(UTC), "comentario": body.comentario},
+            "decision": {"valido": body.valido, "por": user.email, "en": datetime.now(UTC), "comentario": comentario},
             "cuentaParaFase": body.valido,
             "coincideConModelo": coincide,
         }
     )
-    await db().low_insumos.update_one({"_id": li["_id"]}, {"$set": sets})
+    upd: dict = {"$set": sets}
+    if anterior:  # corrección: la decisión previa queda en el historial
+        upd["$push"] = {"historialDecisiones": {**anterior, "reemplazadaPor": user.email, "reemplazadaEn": datetime.now(UTC), "motivo": comentario}}
+    await db().low_insumos.update_one({"_id": li["_id"]}, upd)
     alert = await recompute(li["studentId"], li["subjectId"], li["anioLectivo"])
-    await audit(user.email, "decision_evidencia", "low_insumos", low_id, {"valido": body.valido, "coincideConModelo": coincide})
+    accion = "corregir_decision_evidencia" if anterior else "decision_evidencia"
+    await audit(user.email, accion, "low_insumos", low_id, {"valido": body.valido, "anterior": anterior and anterior.get("valido"), "coincideConModelo": coincide})
     return {"ok": True, "coincideConModelo": coincide, "faseActual": alert["fase"] if alert else 0}
 
 

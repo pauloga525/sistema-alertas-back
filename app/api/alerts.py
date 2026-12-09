@@ -34,8 +34,10 @@ def alert_filter(
     anio: str | None = None,
     cursos: list[str] | None = None,
 ) -> dict:
-    f: dict = {"anioLectivo": anio, "fase": {"$gt": 0}}
+    # También se listan las asignaturas que quedaron sin fase porque se excluyeron insumos (para poder corregirlas).
+    f: dict = {"anioLectivo": anio, "$or": [{"fase": {"$gt": 0}}, {"excluidos": {"$gt": 0}}]}
     if fase:
+        f.pop("$or")
         f["fase"] = fase
     if cursos is not None:
         f["curso"] = {"$in": cursos}

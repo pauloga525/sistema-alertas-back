@@ -127,6 +127,23 @@ def test_flujo_completo(client):
     assert pred["valido"] is False
     r = client.post(f"/api/evidence/{low['id']}/decision", headers=dece, json={"valido": False})
     assert r.json()["faseActual"] == 0 and r.json()["coincideConModelo"] is True
+    # La asignatura sigue en la lista (sin fase) para poder corregir la decisión
+    lst = client.get("/api/alerts", headers=rector).json()
+    assert lst["total"] == 1 and lst["items"][0]["fase"] == 0 and lst["items"][0]["excluidos"] == 1
+    assert client.get("/api/alerts", headers=rector, params={"fase": 1}).json()["total"] == 0
+    # Corregir la decisión exige motivo y guarda la anterior en el historial
+    dec_url = f"/api/evidence/{low['id']}/decision"
+    assert client.post(dec_url, headers=dece, json={"valido": True}).status_code == 400
+    r = client.post(dec_url, headers=dece, json={"valido": True, "comentario": "Se marcó por error"})
+    assert r.status_code == 200 and r.json()["faseActual"] == 1
+    det = client.get(f"/api/alerts/{a['id']}", headers=dece).json()
+    li = det["insumosBajos"][0]
+    assert li["cuentaParaFase"] and li["historialDecisiones"][0]["valido"] is False
+    assert li["historialDecisiones"][0]["motivo"] == "Se marcó por error"
+    # El checklist de la fase 1 se conserva al volver la fase
+    assert det["fase"] == 1 and det["fases"]["1"]["vigente"]
+    r = client.post(dec_url, headers=dece, json={"valido": False, "comentario": "Ahora sí: esfero negro"})
+    assert r.json()["faseActual"] == 0
 
     # Reportes
     assert client.get("/api/reports/dashboard", headers=rector).status_code == 200
