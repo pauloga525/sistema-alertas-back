@@ -182,3 +182,52 @@ async def update_item(alert_id: ObjectId, fase: str, key: str, data: dict, user_
         {"_id": alert_id}, {"$set": {f"fases.{fase}": ph, "estado": alert["estado"], "actualizadoEn": datetime.now(UTC)}}
     )
     return await d.alerts.find_one({"_id": alert_id})
+
+
+REANALIZABLE = {"CUMPLIDA", "NO_CUMPLIDA", "NO_REALIZADO", "NO_APLICA"}
+
+
+async def reopen_phase(alert_id: ObjectId, fase: str, motivo: str, keys: list[str] | None, user_email: str) -> tuple[dict, list[str]]:
+    """Vuelve a analizar una fase: los ítems ya confirmados (o los indicados en `keys`) regresan a PENDIENTE.
+
+    La confirmación anterior (estado, fechas, quién, observación y anexos) se conserva en `historial` del ítem,
+    y la reapertura queda registrada en `reaperturas` de la fase.
+    """
+    d = db()
+    alert = await d.alerts.find_one({"_id": alert_id})
+    if not alert or fase not in alert.get("fases", {}):
+        raise KeyError("Alerta o fase no encontrada")
+    ph = alert["fases"][fase]
+    if not ph.get("vigente", True):
+        raise ValueError("La fase está anulada; no se puede volver a analizar")
+    if keys:
+        unknown = set(keys) - {i["key"] for i in ph["items"]}
+        if unknown:
+            raise KeyError(f"Ítem no encontrado: {', '.join(sorted(unknown))}")
+    now = datetime.now(UTC)
+    reabiertos: list[str] = []
+    for it in ph["items"]:
+        if (keys and it["key"] not in keys) or it.get("estado") not in REANALIZABLE:
+            continue
+        it.setdefault("historial", []).append(
+            {
+                "estado": it.get("estado"),
+                "observacion": it.get("observacion", ""),
+                "fechaEjecucion": it.get("fechaEjecucion"),
+                "confirmadoPor": it.get("confirmadoPor"),
+                "confirmadoEn": it.get("confirmadoEn"),
+                "adjuntos": it.get("adjuntos", []),
+                "reabiertoPor": user_email,
+                "reabiertoEn": now,
+                "motivo": motivo,
+            }
+        )
+        it.update(estado="PENDIENTE", observacion="", fechaEjecucion=None, confirmadoPor=None, confirmadoEn=None, adjuntos=[])
+        reabiertos.append(it["key"])
+    if not reabiertos:
+        raise ValueError("No hay acciones confirmadas que volver a analizar en esta fase")
+    ph.setdefault("reaperturas", []).append({"por": user_email, "en": now, "motivo": motivo, "items": reabiertos})
+    ph["completa"] = phase_complete(ph)
+    alert["estado"] = alert_status(alert)
+    await d.alerts.update_one({"_id": alert_id}, {"$set": {f"fases.{fase}": ph, "estado": alert["estado"], "actualizadoEn": now}})
+    return await d.alerts.find_one({"_id": alert_id}), reabiertos

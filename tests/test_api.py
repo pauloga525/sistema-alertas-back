@@ -103,6 +103,22 @@ def test_flujo_completo(client):
     fid = det["fases"]["1"]["items"][0]["adjuntos"][0]["fileId"]
     assert client.get(f"/api/files/{fid}", headers=rector).status_code == 200
 
+    # Volver a analizar la fase: el docente se equivocó al reportarla como cumplida
+    url = f"/api/alerts/{a['id']}/fases/1/reabrir"
+    assert client.post(url, headers=rector, json={"motivo": "Se reportó por error"}).status_code == 403
+    assert client.post(url, headers=dece, json={"motivo": "x"}).status_code == 400
+    assert client.post(f"/api/alerts/{a['id']}/fases/9/reabrir", headers=dece, json={"motivo": "Error docente"}).status_code == 404
+    r = client.post(url, headers=dece, json={"motivo": "El docente no registró la incidencia"})
+    assert r.status_code == 200, r.text
+    det = r.json()
+    it = det["fases"]["1"]["items"][0]
+    assert it["estado"] == "PENDIENTE" and it["confirmadoPor"] is None and it["adjuntos"] == []
+    assert it["historial"][0]["estado"] == "CUMPLIDA" and it["historial"][0]["adjuntos"][0]["fileId"] == fid
+    assert det["fases"]["1"]["reaperturas"][0]["items"] == ["incidencia"]
+    assert not det["fases"]["1"]["completa"] and det["estado"] == "PENDIENTE"
+    # sin acciones confirmadas no hay nada que reabrir
+    assert client.post(url, headers=dece, json={"motivo": "Otra vez"}).status_code == 400
+
     # Evidencia: "esfero negro" -> modelo dice no válido; DECE decide No -> fase vuelve a 0
     lows = client.get("/api/evidence", headers=dece).json()
     assert lows["total"] == 1

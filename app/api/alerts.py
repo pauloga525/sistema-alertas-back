@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.core.db import db, fs
 from app.core.roles import OPERATORS, Role
 from app.core.security import CurrentUser, require_roles
-from app.services.alerts_service import annotate, recompute, update_item
+from app.services.alerts_service import annotate, recompute, reopen_phase, update_item
 from app.services.rules_service import get_params
 from app.services.school_years import AnioQ, esta_cerrado, exigir_abierto
 
@@ -151,6 +151,31 @@ async def confirm_item(
     except ValueError as e:
         raise HTTPException(400, str(e))
     await audit(user.email, "confirmar_item_fase", "alerts", alert_id, {"fase": fase, "item": key, "estado": estado, "adjunto": bool(adjunto)})
+    return jsonable(annotate(a, await get_params(a["anioLectivo"])))
+
+
+class ReabrirIn(BaseModel):
+    motivo: str
+    items: list[str] | None = None  # vacío = todas las acciones ya confirmadas de la fase
+
+
+@router.post("/alerts/{alert_id}/fases/{fase}/reabrir")
+async def reopen_phase_ep(alert_id: str, fase: str, body: ReabrirIn, user: Operator):
+    """Vuelve a analizar una fase cuando se confirmó por error (p. ej. el docente reportó como cumplido algo que no fue)."""
+    motivo = body.motivo.strip()
+    if len(motivo) < 5:
+        raise HTTPException(400, "Indique el motivo (mínimo 5 caracteres)")
+    al = await db().alerts.find_one({"_id": oid(alert_id)}, {"anioLectivo": 1})
+    if not al:
+        raise HTTPException(404, "Alerta no encontrada")
+    await exigir_abierto(al["anioLectivo"])
+    try:
+        a, reabiertos = await reopen_phase(oid(alert_id), fase, motivo[:500], body.items, user.email)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await audit(user.email, "reabrir_fase", "alerts", alert_id, {"fase": fase, "items": reabiertos, "motivo": motivo[:500]})
     return jsonable(annotate(a, await get_params(a["anioLectivo"])))
 
 
